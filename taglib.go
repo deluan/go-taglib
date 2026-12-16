@@ -369,7 +369,6 @@ func (f *File) Properties() Properties {
 		SampleRate: uint(raw.sampleRate),
 		BitRate:    uint(raw.bitRate),
 		BitDepth:   uint(raw.bitsPerSample),
-		Codec:      raw.codec,
 		Images:     images,
 	}
 }
@@ -734,8 +733,6 @@ type Properties struct {
 	BitRate uint
 	// BitDepth is bits per sample, 0 if unknown or lossy
 	BitDepth uint
-	// Codec is the audio codec (e.g., "MP3", "AAC", "ALAC"). May be empty for formats without codec variants.
-	Codec string
 	// Images contains metadata about all embedded images
 	Images []ImageDesc
 }
@@ -791,7 +788,6 @@ func ReadProperties(path string) (Properties, error) {
 		SampleRate: uint(raw.sampleRate),
 		BitRate:    uint(raw.bitRate),
 		BitDepth:   uint(raw.bitsPerSample),
-		Codec:      raw.codec,
 		Images:     images,
 	}, nil
 }
@@ -1281,7 +1277,6 @@ type wasmFileProperties struct {
 	bitRate              uint32
 	bitsPerSample        uint32
 	imageDescs           []string
-	codec                string
 }
 
 func (f *wasmFileProperties) decode(m *module, val uint64) {
@@ -1305,11 +1300,6 @@ func (f *wasmFileProperties) decode(m *module, val uint64) {
 	imageMetadataPtr, _ := m.mod.Memory().ReadUint32Le(ptr + 28)
 	if imageMetadataPtr != 0 {
 		f.imageDescs = readStrings(m, imageMetadataPtr)
-	}
-
-	codecPtr, _ := m.mod.Memory().ReadUint32Le(ptr + 32)
-	if codecPtr != 0 {
-		f.codec = readString(m, codecPtr)
 	}
 }
 

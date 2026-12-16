@@ -528,7 +528,6 @@ struct FileProperties {
   uint32_t bitRate;
   uint32_t bitsPerSample;
   char **imageMetadata;
-  char *codec;
 };
 
 // matroska CodecID -> inner codec. ids with a variant suffix (A_AAC/MPEG4/LC, A_PCM/INT/LIT) are looked up by the
@@ -663,49 +662,6 @@ static void extract_format_codec_depth(const TagLib::File *file,
   // anything else (tracker modules etc.) stays ""
 }
 
-static char* extract_codec(const TagLib::AudioProperties *audioProperties) {
-  TagLib::String codec;
-  if (const auto* mp4Props = dynamic_cast<const TagLib::MP4::Properties*>(audioProperties)) {
-    switch (mp4Props->codec()) {
-      case TagLib::MP4::Properties::AAC: codec = "AAC"; break;
-      case TagLib::MP4::Properties::ALAC: codec = "ALAC"; break;
-      default: break;
-    }
-  }
-  else if (const auto* asfProps = dynamic_cast<const TagLib::ASF::Properties*>(audioProperties)) {
-    switch (asfProps->codec()) {
-      case TagLib::ASF::Properties::WMA1: codec = "WMA1"; break;
-      case TagLib::ASF::Properties::WMA2: codec = "WMA2"; break;
-      case TagLib::ASF::Properties::WMA9Pro: codec = "WMA9Pro"; break;
-      case TagLib::ASF::Properties::WMA9Lossless: codec = "WMA9Lossless"; break;
-      default: break;
-    }
-  }
-  else if (const auto* mpegProps = dynamic_cast<const TagLib::MPEG::Properties*>(audioProperties)) {
-    if (mpegProps->isADTS()) {
-      codec = "AAC";
-    } else {
-      switch (mpegProps->layer()) {
-        case 1: codec = "MP1"; break;
-        case 2: codec = "MP2"; break;
-        case 3: codec = "MP3"; break;
-        default: break;
-      }
-    }
-  }
-  else if (const auto* mpcProps = dynamic_cast<const TagLib::MPC::Properties*>(audioProperties)) {
-    int version = mpcProps->mpcVersion();
-    if (version >= 8)
-      codec = "MPC8";
-    else if (version >= 7)
-      codec = "MPC7";
-  }
-  else if (const auto* mkProps = dynamic_cast<const TagLib::Matroska::Properties*>(audioProperties)) {
-    codec = mkProps->codecName();
-  }
-  return codec.isEmpty() ? nullptr : to_char_array(codec);
-}
-
 static char** extract_image_metadata(const TagLib::List<TagLib::VariantMap> &pictures) {
   if (pictures.isEmpty())
     return nullptr;
@@ -746,7 +702,6 @@ static FileProperties* read_file_properties(TagLib::FileRef &file) {
   int bitsPerSample;
   extract_format_codec_depth(file.file(), &props->format, &props->innerCodec, &bitsPerSample);
   props->bitsPerSample = std::max(0, bitsPerSample);
-  props->codec = extract_codec(audioProperties);
   props->imageMetadata = extract_image_metadata(file.complexProperties("PICTURE"));
 
   return props;

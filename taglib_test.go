@@ -310,6 +310,9 @@ func TestOpenStream(t *testing.T) {
 			eq(t, fileProps.Channels, streamProps.Channels)
 			eq(t, fileProps.SampleRate, streamProps.SampleRate)
 			eq(t, fileProps.BitRate, streamProps.BitRate)
+			eq(t, fileProps.BitDepth, streamProps.BitDepth)
+			eq(t, fileProps.Format, streamProps.Format)
+			eq(t, fileProps.InnerCodec, streamProps.InnerCodec)
 
 			// Test format detection
 			if f.Format() == taglib.FormatUnknown {
@@ -513,35 +516,6 @@ func TestPropertiesFormat(t *testing.T) {
 			eq(t, tt.format, properties.Format)
 			eq(t, tt.innerCodec, properties.InnerCodec)
 			eq(t, tt.bitDepth, properties.BitDepth)
-		})
-	}
-}
-
-func TestPropertiesCodec(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		data     []byte
-		filename string
-		codec    string
-	}{
-		{"MP3", egMP3, "eg.mp3", "MP3"},
-		{"M4A", egM4a, "eg.m4a", "AAC"},
-		{"WMA", egWMA, "eg.wma", "WMA2"},
-		{"FLAC", egFLAC, "eg.flac", ""}, // FLAC doesn't have codec variants
-		{"OGG", egOgg, "eg.ogg", ""},    // Vorbis doesn't have codec variants
-		{"WAV", egWAV, "eg.wav", ""},    // WAV doesn't have codec variants
-		{"AIFF", egAIFF, "eg.aiff", ""}, // AIFF doesn't have codec variants
-		{"MKA", egMKA, "eg.mka", "A_VORBIS"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := tmpf(t, tt.data, tt.filename)
-			properties, err := taglib.ReadProperties(path)
-			nilErr(t, err)
-			eq(t, tt.codec, properties.Codec)
 		})
 	}
 }
@@ -1533,35 +1507,32 @@ func TestFileProperties(t *testing.T) {
 	}
 }
 
-func TestFilePropertiesCodec(t *testing.T) {
+func TestFilePropertiesFormat(t *testing.T) {
 	t.Parallel()
 
-	// Test MP3 codec via File handle API
-	t.Run("MP3", func(t *testing.T) {
-		path := tmpf(t, egMP3, "eg.mp3")
-		f, err := taglib.OpenReadOnly(path)
-		nilErr(t, err)
-		defer func() { _ = f.Close() }()
-		eq(t, "MP3", f.Properties().Codec)
-	})
-
-	// Test AAC codec via File handle API
-	t.Run("M4A", func(t *testing.T) {
-		path := tmpf(t, egM4a, "eg.m4a")
-		f, err := taglib.OpenReadOnly(path)
-		nilErr(t, err)
-		defer func() { _ = f.Close() }()
-		eq(t, "AAC", f.Properties().Codec)
-	})
-
-	// Test WMA codec via File handle API
-	t.Run("WMA", func(t *testing.T) {
-		path := tmpf(t, egWMA, "eg.wma")
-		f, err := taglib.OpenReadOnly(path)
-		nilErr(t, err)
-		defer func() { _ = f.Close() }()
-		eq(t, "WMA2", f.Properties().Codec)
-	})
+	tests := []struct {
+		name       string
+		data       []byte
+		format     string
+		innerCodec string
+		bitDepth   uint
+	}{
+		{"eg.mp3", egMP3, "mpeg", "mp3", 0},
+		{"eg.m4a", egM4a, "mp4", "aac", 0},
+		{"eg.wma", egWMA, "asf", "wma2", 0},
+		{"eg-flac.mka", egMKAFLAC, "matroska", "flac", 16},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := taglib.OpenReadOnly(tmpf(t, tt.data, tt.name))
+			nilErr(t, err)
+			defer func() { _ = f.Close() }()
+			properties := f.Properties()
+			eq(t, tt.format, properties.Format)
+			eq(t, tt.innerCodec, properties.InnerCodec)
+			eq(t, tt.bitDepth, properties.BitDepth)
+		})
+	}
 }
 
 func TestFileRawTags(t *testing.T) {
