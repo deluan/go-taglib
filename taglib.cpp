@@ -658,7 +658,15 @@ static void extract_format_codec_depth(const TagLib::File *file,
     }
     return;
   }
-  if (dynamic_cast<const MPC::Properties *>(ap))  { *format = to_char_array("musepack"); return; }
+  if (auto p = dynamic_cast<const MPC::Properties *>(ap)) {
+    *format = to_char_array("musepack");
+    switch (p->mpcVersion()) {
+      case 7: *innerCodec = to_char_array("mpc7"); break;
+      case 8: *innerCodec = to_char_array("mpc8"); break;
+      default: break;
+    }
+    return;
+  }
   // anything else (tracker modules etc.) stays ""
 }
 
