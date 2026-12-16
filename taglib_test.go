@@ -309,7 +309,10 @@ func TestOpenStream(t *testing.T) {
 			eq(t, fileProps.Length, streamProps.Length)
 			eq(t, fileProps.Channels, streamProps.Channels)
 			eq(t, fileProps.SampleRate, streamProps.SampleRate)
-			eq(t, fileProps.Bitrate, streamProps.Bitrate)
+			eq(t, fileProps.BitRate, streamProps.BitRate)
+			eq(t, fileProps.BitDepth, streamProps.BitDepth)
+			eq(t, fileProps.Format, streamProps.Format)
+			eq(t, fileProps.InnerCodec, streamProps.InnerCodec)
 
 			// Test format detection
 			if f.Format() == taglib.FormatUnknown {
@@ -397,6 +400,39 @@ func TestOpenStreamConcurrent(t *testing.T) {
 	nilErr(t, err)
 }
 
+func TestInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	b, err := os.ReadFile("testdata/invalid-utf8.flac")
+	nilErr(t, err)
+	path := tmpf(t, b, "invalid-utf8.flac")
+
+	tags, err := taglib.ReadTags(path)
+	nilErr(t, err)
+	tagEq(t, tags, map[string][]string{
+		taglib.Artist: {"example artist"},
+		taglib.Album:  {"Fijación"},
+	})
+
+	err = taglib.WriteTags(path, map[string][]string{taglib.Title: {"new\xe9"}}, 0)
+	nilErr(t, err)
+
+	tags, err = taglib.ReadTags(path)
+	nilErr(t, err)
+	eq(t, tags[taglib.Title][0], "newé")
+}
+
+func TestInvalidUTF16(t *testing.T) {
+	t.Parallel()
+
+	tags, err := taglib.ReadTags("testdata/invalid-utf16.mp3")
+	nilErr(t, err)
+	tagEq(t, tags, map[string][]string{
+		taglib.Artist: {"example artist"},
+		taglib.Album:  {"A\ufffdB"},
+	})
+}
+
 func TestConcurrent(t *testing.T) {
 	t.Parallel()
 
@@ -430,10 +466,12 @@ func TestProperties(t *testing.T) {
 	nilErr(t, err)
 
 	eq(t, 1*time.Second, properties.Length)
-	eq(t, 1460, properties.Bitrate)
+	eq(t, 1460, properties.BitRate)
 	eq(t, 48_000, properties.SampleRate)
 	eq(t, 2, properties.Channels)
-	eq(t, 24, properties.BitsPerSample) // FLAC test file uses 24-bit
+	eq(t, "flac", properties.Format)
+	eq(t, "", properties.InnerCodec)
+	eq(t, 24, properties.BitDepth)
 
 	eq(t, len(properties.Images), 2)
 	eq(t, properties.Images[0].Type, "Front Cover")
@@ -444,58 +482,43 @@ func TestProperties(t *testing.T) {
 	eq(t, properties.Images[1].MIMEType, "image/jpeg")
 }
 
-func TestPropertiesBitsPerSample(t *testing.T) {
+func TestPropertiesFormat(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		data          []byte
-		filename      string
-		bitsPerSample uint
+		name       string
+		data       []byte
+		format     string
+		innerCodec string
+		bitDepth   uint
 	}{
-		{"FLAC", egFLAC, "eg.flac", 24},
-		{"WAV", egWAV, "eg.wav", 16},
-		{"M4A", egM4a, "eg.m4a", 16}, // AAC in M4A container
-		{"MP3", egMP3, "eg.mp3", 0},  // MP3 doesn't support BitsPerSample
-		{"OGG", egOgg, "eg.ogg", 0},  // Vorbis doesn't support BitsPerSample
-		{"MKA", egMKA, "eg.mka", 32}, // Vorbis uses 32-bit float samples
+		{"eg.m4a", egM4a, "mp4", "aac", 0},
+		{"eg-alac.m4a", egALACM4a, "mp4", "alac", 16},
+		{"eg.wma", egWMA, "asf", "wma2", 0},
+		{"eg.mp3", egMP3, "mpeg", "mp3", 0},
+		{"eg.mp2", egMP2, "mpeg", "mp2", 0},
+		{"eg.aac", egAAC, "aac", "", 0},
+		{"eg.oga", egOGA, "ogg", "flac", 16},
+		{"eg.flac", egFLAC, "flac", "", 24},
+		{"eg.wav", egWAV, "wav", "pcm", 16},
+		{"eg.aiff", egAIFF, "aiff", "pcm", 16},
+		{"eg.ogg", egOgg, "ogg", "vorbis", 0},
+		{"eg.opus", egOpus, "ogg", "opus", 0},
+		{"eg.mka", egMKA, "matroska", "vorbis", 0},
+		{"eg-mp3.mka", egMKAMP3, "matroska", "mp3", 0},
+		{"eg-flac.mka", egMKAFLAC, "matroska", "flac", 16},
+		{"eg-pcm.mka", egMKAPCM, "matroska", "pcm", 16},
+		{"eg-sv8.mpc", egMPCSV8, "musepack", "mpc8", 0},
+		{"eg-sv7.mpc", egMPCSV7, "musepack", "mpc7", 0},
+		{"eg-sv5.mpc", egMPCSV5, "musepack", "", 0},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := tmpf(t, tt.data, tt.filename)
-			properties, err := taglib.ReadProperties(path)
+			properties, err := taglib.ReadProperties(tmpf(t, tt.data, tt.name))
 			nilErr(t, err)
-			eq(t, tt.bitsPerSample, properties.BitsPerSample)
-		})
-	}
-}
-
-func TestPropertiesCodec(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		data     []byte
-		filename string
-		codec    string
-	}{
-		{"MP3", egMP3, "eg.mp3", "MP3"},
-		{"M4A", egM4a, "eg.m4a", "AAC"},
-		{"WMA", egWMA, "eg.wma", "WMA2"},
-		{"FLAC", egFLAC, "eg.flac", ""}, // FLAC doesn't have codec variants
-		{"OGG", egOgg, "eg.ogg", ""},    // Vorbis doesn't have codec variants
-		{"WAV", egWAV, "eg.wav", ""},    // WAV doesn't have codec variants
-		{"AIFF", egAIFF, "eg.aiff", ""}, // AIFF doesn't have codec variants
-		{"MKA", egMKA, "eg.mka", "A_VORBIS"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := tmpf(t, tt.data, tt.filename)
-			properties, err := taglib.ReadProperties(path)
-			nilErr(t, err)
-			eq(t, tt.codec, properties.Codec)
+			eq(t, tt.format, properties.Format)
+			eq(t, tt.innerCodec, properties.InnerCodec)
+			eq(t, tt.bitDepth, properties.BitDepth)
 		})
 	}
 }
@@ -556,6 +579,10 @@ func TestWriteImage(t *testing.T) {
 	if b.Dx() != 700 || b.Dy() != 700 {
 		t.Fatalf("bad image dimensions: %d, %d != 700, 700", b.Dx(), b.Dy())
 	}
+
+	properties, err := taglib.ReadProperties(path)
+	nilErr(t, err)
+	eq(t, properties.Images[0].MIMEType, "image/png")
 }
 
 func TestClearImage(t *testing.T) {
@@ -1214,8 +1241,14 @@ var (
 	egFLAC []byte
 	//go:embed testdata/eg.mp3
 	egMP3 []byte
+	//go:embed testdata/eg.mp2
+	egMP2 []byte
 	//go:embed testdata/eg.m4a
 	egM4a []byte
+	//go:embed testdata/eg-alac.m4a
+	egALACM4a []byte
+	//go:embed testdata/eg.wma
+	egWMA []byte
 	//go:embed testdata/eg.ogg
 	egOgg []byte
 	//go:embed testdata/eg.wav
@@ -1224,8 +1257,6 @@ var (
 	egAIFF []byte
 	//go:embed testdata/eg.opus
 	egOpus []byte
-	//go:embed testdata/eg.wma
-	egWMA []byte
 	//go:embed testdata/eg-latin1-info.wav
 	egWAVLatin1 []byte
 	//go:embed testdata/eg_lyrics.mp3
@@ -1234,6 +1265,22 @@ var (
 	egMKA []byte
 	//go:embed testdata/eg_track_tags.mka
 	egMKATrackTags []byte
+	//go:embed testdata/eg-mp3.mka
+	egMKAMP3 []byte
+	//go:embed testdata/eg-flac.mka
+	egMKAFLAC []byte
+	//go:embed testdata/eg-pcm.mka
+	egMKAPCM []byte
+	//go:embed testdata/eg-sv8.mpc
+	egMPCSV8 []byte
+	//go:embed testdata/eg-sv7.mpc
+	egMPCSV7 []byte
+	//go:embed testdata/eg-sv5.mpc
+	egMPCSV5 []byte
+	//go:embed testdata/eg.aac
+	egAAC []byte
+	//go:embed testdata/eg.oga
+	egOGA []byte
 	//go:embed testdata/cover.jpg
 	coverJPG []byte
 	//go:embed testdata/eg_zero_length_id3v2_frames.mp3
@@ -1469,35 +1516,32 @@ func TestFileProperties(t *testing.T) {
 	}
 }
 
-func TestFilePropertiesCodec(t *testing.T) {
+func TestFilePropertiesFormat(t *testing.T) {
 	t.Parallel()
 
-	// Test MP3 codec via File handle API
-	t.Run("MP3", func(t *testing.T) {
-		path := tmpf(t, egMP3, "eg.mp3")
-		f, err := taglib.OpenReadOnly(path)
-		nilErr(t, err)
-		defer func() { _ = f.Close() }()
-		eq(t, "MP3", f.Properties().Codec)
-	})
-
-	// Test AAC codec via File handle API
-	t.Run("M4A", func(t *testing.T) {
-		path := tmpf(t, egM4a, "eg.m4a")
-		f, err := taglib.OpenReadOnly(path)
-		nilErr(t, err)
-		defer func() { _ = f.Close() }()
-		eq(t, "AAC", f.Properties().Codec)
-	})
-
-	// Test WMA codec via File handle API
-	t.Run("WMA", func(t *testing.T) {
-		path := tmpf(t, egWMA, "eg.wma")
-		f, err := taglib.OpenReadOnly(path)
-		nilErr(t, err)
-		defer func() { _ = f.Close() }()
-		eq(t, "WMA2", f.Properties().Codec)
-	})
+	tests := []struct {
+		name       string
+		data       []byte
+		format     string
+		innerCodec string
+		bitDepth   uint
+	}{
+		{"eg.mp3", egMP3, "mpeg", "mp3", 0},
+		{"eg.m4a", egM4a, "mp4", "aac", 0},
+		{"eg.wma", egWMA, "asf", "wma2", 0},
+		{"eg-flac.mka", egMKAFLAC, "matroska", "flac", 16},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := taglib.OpenReadOnly(tmpf(t, tt.data, tt.name))
+			nilErr(t, err)
+			defer func() { _ = f.Close() }()
+			properties := f.Properties()
+			eq(t, tt.format, properties.Format)
+			eq(t, tt.innerCodec, properties.InnerCodec)
+			eq(t, tt.bitDepth, properties.BitDepth)
+		})
+	}
 }
 
 func TestFileRawTags(t *testing.T) {

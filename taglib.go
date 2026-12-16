@@ -362,13 +362,14 @@ func (f *File) Properties() Properties {
 	}
 
 	return Properties{
-		Length:        time.Duration(raw.lengthInMilliseconds) * time.Millisecond,
-		Channels:      uint(raw.channels),
-		SampleRate:    uint(raw.sampleRate),
-		Bitrate:       uint(raw.bitrate),
-		BitsPerSample: uint(raw.bitsPerSample),
-		Codec:         raw.codec,
-		Images:        images,
+		Format:     raw.format,
+		InnerCodec: raw.innerCodec,
+		Length:     time.Duration(raw.lengthInMilliseconds) * time.Millisecond,
+		Channels:   uint(raw.channels),
+		SampleRate: uint(raw.sampleRate),
+		BitRate:    uint(raw.bitRate),
+		BitDepth:   uint(raw.bitsPerSample),
+		Images:     images,
 	}
 }
 
@@ -718,18 +719,20 @@ func ReadASFAttributes(path string) (map[string][]string, error) {
 
 // Properties contains the audio properties of a media file.
 type Properties struct {
+	// Format is TagLib's lowercased format name, e.g. flac, mpeg, mp4, ogg, wav
+	Format string
+	// InnerCodec is the codec inside a container format, e.g. mp4->aac/alac, ogg->vorbis, wav->pcm, mpeg->mp1/mp2/mp3, matroska->mp3/flac/opus, musepack->mpc7/mpc8, or "" for other formats
+	InnerCodec string
 	// Length is the duration of the audio
 	Length time.Duration
 	// Channels is the number of audio channels
 	Channels uint
 	// SampleRate in Hz
 	SampleRate uint
-	// Bitrate in kbit/s
-	Bitrate uint
-	// BitsPerSample is the bit depth (e.g., 16, 24, 32). May be 0 for formats that don't support this.
-	BitsPerSample uint
-	// Codec is the audio codec (e.g., "MP3", "AAC", "ALAC"). May be empty for formats without codec variants.
-	Codec string
+	// BitRate in kbit/s
+	BitRate uint
+	// BitDepth is bits per sample, 0 if unknown or lossy
+	BitDepth uint
 	// Images contains metadata about all embedded images
 	Images []ImageDesc
 }
@@ -778,13 +781,14 @@ func ReadProperties(path string) (Properties, error) {
 	}
 
 	return Properties{
-		Length:        time.Duration(raw.lengthInMilliseconds) * time.Millisecond,
-		Channels:      uint(raw.channels),
-		SampleRate:    uint(raw.sampleRate),
-		Bitrate:       uint(raw.bitrate),
-		BitsPerSample: uint(raw.bitsPerSample),
-		Codec:         raw.codec,
-		Images:        images,
+		Format:     raw.format,
+		InnerCodec: raw.innerCodec,
+		Length:     time.Duration(raw.lengthInMilliseconds) * time.Millisecond,
+		Channels:   uint(raw.channels),
+		SampleRate: uint(raw.sampleRate),
+		BitRate:    uint(raw.bitRate),
+		BitDepth:   uint(raw.bitsPerSample),
+		Images:     images,
 	}, nil
 }
 
@@ -869,11 +873,7 @@ func ReadImage(path string) ([]byte, error) {
 // WriteImage writes image as an embedded "Front Cover" at index 0 with auto-detected MIME type.
 // Set image to nil to clear the image at that index.
 func WriteImage(path string, image []byte) error {
-	mimeType := ""
-	if image != nil {
-		mimeType = detectImageMIME(image)
-	}
-	return WriteImageOptions(path, image, 0, "Front Cover", "Added by go-taglib", mimeType)
+	return WriteImageOptions(path, image, 0, "Front Cover", "Added by go-taglib", "")
 }
 
 // ReadImageOptions reads the embedded image at the specified index from path.
@@ -901,8 +901,12 @@ func ReadImageOptions(path string, index int) ([]byte, error) {
 
 // WriteImageOptions writes an image with custom metadata.
 // Index specifies which image slot to write to (0 = first image).
-// Set image to nil to clear the image at that index.
+// Set image to nil to clear the image at that index. An empty mimeType is auto-detected.
 func WriteImageOptions(path string, image []byte, index int, imageType, description, mimeType string) error {
+	if mimeType == "" && image != nil {
+		mimeType = detectImageMIME(image)
+	}
+
 	var err error
 	path, err = filepath.Abs(path)
 	if err != nil {
@@ -1265,13 +1269,14 @@ func (s *wasmStrings) decode(m *module, val uint64) {
 }
 
 type wasmFileProperties struct {
+	format               string
+	innerCodec           string
 	lengthInMilliseconds uint32
 	channels             uint32
 	sampleRate           uint32
-	bitrate              uint32
+	bitRate              uint32
 	bitsPerSample        uint32
 	imageDescs           []string
-	codec                string
 }
 
 func (f *wasmFileProperties) decode(m *module, val uint64) {
@@ -1280,20 +1285,21 @@ func (f *wasmFileProperties) decode(m *module, val uint64) {
 	}
 	ptr := uint32(val)
 
-	f.lengthInMilliseconds, _ = m.mod.Memory().ReadUint32Le(ptr)
-	f.channels, _ = m.mod.Memory().ReadUint32Le(ptr + 4)
-	f.sampleRate, _ = m.mod.Memory().ReadUint32Le(ptr + 8)
-	f.bitrate, _ = m.mod.Memory().ReadUint32Le(ptr + 12)
-	f.bitsPerSample, _ = m.mod.Memory().ReadUint32Le(ptr + 16)
+	if formatPtr, _ := m.mod.Memory().ReadUint32Le(ptr); formatPtr != 0 {
+		f.format = readString(m, formatPtr)
+	}
+	if innerCodecPtr, _ := m.mod.Memory().ReadUint32Le(ptr + 4); innerCodecPtr != 0 {
+		f.innerCodec = readString(m, innerCodecPtr)
+	}
+	f.lengthInMilliseconds, _ = m.mod.Memory().ReadUint32Le(ptr + 8)
+	f.channels, _ = m.mod.Memory().ReadUint32Le(ptr + 12)
+	f.sampleRate, _ = m.mod.Memory().ReadUint32Le(ptr + 16)
+	f.bitRate, _ = m.mod.Memory().ReadUint32Le(ptr + 20)
+	f.bitsPerSample, _ = m.mod.Memory().ReadUint32Le(ptr + 24)
 
-	imageMetadataPtr, _ := m.mod.Memory().ReadUint32Le(ptr + 20)
+	imageMetadataPtr, _ := m.mod.Memory().ReadUint32Le(ptr + 28)
 	if imageMetadataPtr != 0 {
 		f.imageDescs = readStrings(m, imageMetadataPtr)
-	}
-
-	codecPtr, _ := m.mod.Memory().ReadUint32Le(ptr + 24)
-	if codecPtr != 0 {
-		f.codec = readString(m, codecPtr)
 	}
 }
 
