@@ -501,6 +501,10 @@ func TestPropertiesFormat(t *testing.T) {
 		{"eg.aiff", egAIFF, "aiff", "pcm", 16},
 		{"eg.ogg", egOgg, "ogg", "vorbis", 0},
 		{"eg.opus", egOpus, "ogg", "opus", 0},
+		{"eg.mka", egMKA, "matroska", "vorbis", 0},
+		{"eg-mp3.mka", egMKAMP3, "matroska", "mp3", 0},
+		{"eg-flac.mka", egMKAFLAC, "matroska", "flac", 16},
+		{"eg-pcm.mka", egMKAPCM, "matroska", "pcm", 16},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1284,6 +1288,12 @@ var (
 	egMKA []byte
 	//go:embed testdata/eg_track_tags.mka
 	egMKATrackTags []byte
+	//go:embed testdata/eg-mp3.mka
+	egMKAMP3 []byte
+	//go:embed testdata/eg-flac.mka
+	egMKAFLAC []byte
+	//go:embed testdata/eg-pcm.mka
+	egMKAPCM []byte
 	//go:embed testdata/eg.aac
 	egAAC []byte
 	//go:embed testdata/eg.oga

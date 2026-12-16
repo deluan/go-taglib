@@ -531,6 +531,39 @@ struct FileProperties {
   char *codec;
 };
 
+// matroska CodecID -> inner codec. ids with a variant suffix (A_AAC/MPEG4/LC, A_PCM/INT/LIT) are looked up by the
+// part before the first '/' when the full id has no entry. bit depth is only meaningful for the lossless ones
+struct MatroskaCodec {
+  const char *id;
+  const char *codec;
+  bool lossless;
+};
+
+static const MatroskaCodec matroska_codecs[] = {
+  {"A_MPEG/L1",   "mp1",      false},
+  {"A_MPEG/L2",   "mp2",      false},
+  {"A_MPEG/L3",   "mp3",      false},
+  {"A_AAC",       "aac",      false},
+  {"A_ALAC",      "alac",     true},
+  {"A_FLAC",      "flac",     true},
+  {"A_OPUS",      "opus",     false},
+  {"A_VORBIS",    "vorbis",   false},
+  {"A_PCM",       "pcm",      true},
+  {"A_AC3",       "ac3",      false},
+  {"A_EAC3",      "eac3",     false},
+  {"A_DTS",       "dts",      false},
+  {"A_TRUEHD",    "truehd",   true},
+  {"A_WAVPACK4",  "wavpack",  true},
+  {"A_TTA1",      "tta",      true},
+};
+
+static const MatroskaCodec *find_matroska_codec(const std::string &id) {
+  for (const auto &c : matroska_codecs)
+    if (id == c.id)
+      return &c;
+  return nullptr;
+}
+
 // format, inner codec and bit depth all live on the concrete *::Properties subclass, not the
 // base AudioProperties, so downcast once and read them together. names mirror taglib's own,
 // lowercased. bitsPerSample() isn't virtual, hence the per-arm calls.
@@ -560,6 +593,18 @@ static void extract_format_codec_depth(const TagLib::File *file,
       case ASF::Properties::WMA9Pro:      *innerCodec = to_char_array("wma9pro");      break;
       case ASF::Properties::WMA9Lossless: *innerCodec = to_char_array("wma9lossless"); *bitsPerSample = p->bitsPerSample(); break;
       default: break;
+    }
+    return;
+  }
+  if (auto p = dynamic_cast<const Matroska::Properties *>(ap)) {
+    *format = to_char_array("matroska");
+    const std::string id = p->codecName().to8Bit();
+    const MatroskaCodec *c = find_matroska_codec(id);
+    if (!c)
+      c = find_matroska_codec(id.substr(0, id.find('/')));
+    if (c) {
+      *innerCodec = to_char_array(c->codec);
+      if (c->lossless) *bitsPerSample = p->bitsPerSample();
     }
     return;
   }
