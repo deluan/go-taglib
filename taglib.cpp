@@ -520,41 +520,92 @@ taglib_handle_raw_tags(uint32_t handle) {
 }
 
 struct FileProperties {
+  char *format;
+  char *innerCodec;
   uint32_t lengthInMilliseconds;
   uint32_t channels;
   uint32_t sampleRate;
-  uint32_t bitrate;
+  uint32_t bitRate;
   uint32_t bitsPerSample;
   char **imageMetadata;
   char *codec;
 };
 
-static int extract_bits_per_sample(const TagLib::AudioProperties *audioProperties) {
-  if (const auto* apeProperties = dynamic_cast<const TagLib::APE::Properties*>(audioProperties))
-    return apeProperties->bitsPerSample();
-  if (const auto* asfProperties = dynamic_cast<const TagLib::ASF::Properties*>(audioProperties))
-    return asfProperties->bitsPerSample();
-  if (const auto* flacProperties = dynamic_cast<const TagLib::FLAC::Properties*>(audioProperties))
-    return flacProperties->bitsPerSample();
-  if (const auto* mp4Properties = dynamic_cast<const TagLib::MP4::Properties*>(audioProperties))
-    return mp4Properties->bitsPerSample();
-  if (const auto* wavPackProperties = dynamic_cast<const TagLib::WavPack::Properties*>(audioProperties))
-    return wavPackProperties->bitsPerSample();
-  if (const auto* aiffProperties = dynamic_cast<const TagLib::RIFF::AIFF::Properties*>(audioProperties))
-    return aiffProperties->bitsPerSample();
-  if (const auto* wavProperties = dynamic_cast<const TagLib::RIFF::WAV::Properties*>(audioProperties))
-    return wavProperties->bitsPerSample();
-  if (const auto* dsfProperties = dynamic_cast<const TagLib::DSF::Properties*>(audioProperties))
-    return dsfProperties->bitsPerSample();
-  if (const auto* dsdiffProperties = dynamic_cast<const TagLib::DSDIFF::Properties*>(audioProperties))
-    return dsdiffProperties->bitsPerSample();
-  if (const auto* ttaProperties = dynamic_cast<const TagLib::TrueAudio::Properties*>(audioProperties))
-    return ttaProperties->bitsPerSample();
-  if (const auto* shortenProperties = dynamic_cast<const TagLib::Shorten::Properties*>(audioProperties))
-    return shortenProperties->bitsPerSample();
-  if (const auto* mkProperties = dynamic_cast<const TagLib::Matroska::Properties*>(audioProperties))
-    return mkProperties->bitsPerSample();
-  return 0;
+// format, inner codec and bit depth all live on the concrete *::Properties subclass, not the
+// base AudioProperties, so downcast once and read them together. names mirror taglib's own,
+// lowercased. bitsPerSample() isn't virtual, hence the per-arm calls.
+static void extract_format_codec_depth(const TagLib::File *file,
+                                       char **format, char **innerCodec, int *bitsPerSample) {
+  using namespace TagLib;
+  const AudioProperties *ap = file->audioProperties();
+  *format = nullptr;
+  *innerCodec = nullptr;
+  *bitsPerSample = 0;
+
+  // containers: codec() picks the inner codec
+  if (auto p = dynamic_cast<const MP4::Properties *>(ap)) {
+    *format = to_char_array("mp4");
+    switch (p->codec()) {
+      case MP4::Properties::AAC:  *innerCodec = to_char_array("aac");  break;
+      case MP4::Properties::ALAC: *innerCodec = to_char_array("alac"); *bitsPerSample = p->bitsPerSample(); break;
+      default: break;
+    }
+    return;
+  }
+  if (auto p = dynamic_cast<const ASF::Properties *>(ap)) {
+    *format = to_char_array("asf");
+    switch (p->codec()) {
+      case ASF::Properties::WMA1:         *innerCodec = to_char_array("wma1");         break;
+      case ASF::Properties::WMA2:         *innerCodec = to_char_array("wma2");         break;
+      case ASF::Properties::WMA9Pro:      *innerCodec = to_char_array("wma9pro");      break;
+      case ASF::Properties::WMA9Lossless: *innerCodec = to_char_array("wma9lossless"); *bitsPerSample = p->bitsPerSample(); break;
+      default: break;
+    }
+    return;
+  }
+
+  // ogg has one subclass per codec, except ogg flac (.oga) which reuses FLAC::Properties so is told apart by its file
+  if (dynamic_cast<const Ogg::Vorbis::Properties *>(ap)) { *format = to_char_array("ogg"); *innerCodec = to_char_array("vorbis"); return; }
+  if (dynamic_cast<const Ogg::Opus::Properties *>(ap))   { *format = to_char_array("ogg"); *innerCodec = to_char_array("opus");   return; }
+  if (dynamic_cast<const Ogg::Speex::Properties *>(ap))  { *format = to_char_array("ogg"); *innerCodec = to_char_array("speex");  return; }
+  if (auto p = dynamic_cast<const FLAC::Properties *>(ap); p && dynamic_cast<const Ogg::File *>(file)) {
+    *format = to_char_array("ogg");
+    *innerCodec = to_char_array("flac");
+    *bitsPerSample = p->bitsPerSample();
+    return;
+  }
+
+  // riff: check the format tag rather than assume pcm; compressed wav/aiff-c leaves innerCodec ""
+  if (auto p = dynamic_cast<const RIFF::WAV::Properties *>(ap)) {
+    *format = to_char_array("wav");
+    *bitsPerSample = p->bitsPerSample();
+    if (p->format() == 1 || p->format() == 3) *innerCodec = to_char_array("pcm"); // 1 = pcm, 3 = float
+    return;
+  }
+  if (auto p = dynamic_cast<const RIFF::AIFF::Properties *>(ap)) {
+    *format = to_char_array("aiff");
+    *bitsPerSample = p->bitsPerSample();
+    auto c = p->compressionType(); // aiff-c 4cc; these are the uncompressed ones
+    if (!p->isAiffC() || c.isEmpty() || c == "NONE" || c == "sowt" || c == "twos" || c == "fl32" || c == "fl64")
+      *innerCodec = to_char_array("pcm");
+    return;
+  }
+
+  // dsf (sony) and dsdiff (philips) are separate formats, both carrying dsd
+  if (auto p = dynamic_cast<const DSF::Properties *>(ap))    { *format = to_char_array("dsf");    *innerCodec = to_char_array("dsd"); *bitsPerSample = p->bitsPerSample(); return; }
+  if (auto p = dynamic_cast<const DSDIFF::Properties *>(ap)) { *format = to_char_array("dsdiff"); *innerCodec = to_char_array("dsd"); *bitsPerSample = p->bitsPerSample(); return; }
+
+  // monolithic lossless: format is the codec, innerCodec stays ""
+  if (auto p = dynamic_cast<const FLAC::Properties *>(ap))      { *format = to_char_array("flac");    *bitsPerSample = p->bitsPerSample(); return; }
+  if (auto p = dynamic_cast<const APE::Properties *>(ap))       { *format = to_char_array("ape");     *bitsPerSample = p->bitsPerSample(); return; }
+  if (auto p = dynamic_cast<const WavPack::Properties *>(ap))   { *format = to_char_array("wavpack"); *bitsPerSample = p->bitsPerSample(); return; }
+  if (auto p = dynamic_cast<const TrueAudio::Properties *>(ap)) { *format = to_char_array("tta");     *bitsPerSample = p->bitsPerSample(); return; }
+  if (auto p = dynamic_cast<const Shorten::Properties *>(ap))   { *format = to_char_array("shorten"); *bitsPerSample = p->bitsPerSample(); return; }
+
+  // monolithic lossy: no fixed bit depth
+  if (auto p = dynamic_cast<const MPEG::Properties *>(ap)) { *format = to_char_array(p->isADTS() ? "aac" : "mpeg"); return; }
+  if (dynamic_cast<const MPC::Properties *>(ap))  { *format = to_char_array("musepack"); return; }
+  // anything else (tracker modules etc.) stays ""
 }
 
 static char* extract_codec(const TagLib::AudioProperties *audioProperties) {
@@ -636,8 +687,10 @@ static FileProperties* read_file_properties(TagLib::FileRef &file) {
   props->lengthInMilliseconds = std::max(0, audioProperties->lengthInMilliseconds());
   props->channels = std::max(0, audioProperties->channels());
   props->sampleRate = std::max(0, audioProperties->sampleRate());
-  props->bitrate = std::max(0, audioProperties->bitrate());
-  props->bitsPerSample = std::max(0, extract_bits_per_sample(audioProperties));
+  props->bitRate = std::max(0, audioProperties->bitrate());
+  int bitsPerSample;
+  extract_format_codec_depth(file.file(), &props->format, &props->innerCodec, &bitsPerSample);
+  props->bitsPerSample = std::max(0, bitsPerSample);
   props->codec = extract_codec(audioProperties);
   props->imageMetadata = extract_image_metadata(file.complexProperties("PICTURE"));
 
